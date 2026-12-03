@@ -67,6 +67,7 @@ GUARD_EXTENSIONS = {
     ".c", ".h", ".cpp", ".hpp", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd",
 }
 _HASH_COMMENTS = {".py", ".rb", ".sh", ".bash", ".zsh", ".ps1"}
+_MARKUP = {".jsx", ".tsx", ".vue", ".svelte", ".astro"}
 _PRUNE = {".git", "node_modules", ".venv", "venv", "site-packages", "__pycache__", ".fixmyslop"}
 MAX_READ = 8 * 1024 * 1024
 LARGE_CONFIG = 256 * 1024
@@ -179,8 +180,7 @@ def _hidden_code(path: Path, text: str) -> list[Issue]:
         for match in _HIDDEN.finditer(line):
             hidden = line[match.end():]
             leading = match.start() == 0                  # indentation, not padding after code
-            if (match.end() < (160 if leading else 120) or _only_a_comment(path, hidden)
-                    or _inside_line_comment(path, line[:match.start()])):
+            if match.end() < (160 if leading else 120) or _only_a_comment(path, hidden):
                 continue
             shown = line[:match.start()].rstrip()
             evidence = f"{shown[:80]}  [{match.end() - match.start()} spaces]  {hidden[:120]}"
@@ -198,18 +198,12 @@ def _line_markers(path: Path) -> tuple:
     return () if suffix in (".bat", ".cmd", ".html", ".htm") else ("//",)
 
 
-def _inside_line_comment(path: Path, before: str) -> bool:
-    """The whole line is already a comment, with nothing that could close an enclosing block or string."""
-    before = before.strip()
-    return (before.startswith(_line_markers(path) or ("\0",))
-            and not any(closer in before for closer in ("*/", "`", "?>")))
-
-
 def _only_a_comment(path: Path, hidden: str) -> bool:
     """True when the hidden part is entirely a comment (an aligned trailing comment, not `/**/payload`)."""
     hidden = hidden.rstrip()
     if _line_markers(path) and hidden.startswith(_line_markers(path)):
-        return True
+        # In markup files "//" can be plain text, so a {...} after it still runs.
+        return not (path.suffix.lower() in _MARKUP and "{" in hidden)
     for opener, closer in (("/*", "*/"), ("<!--", "-->")):
         if hidden.startswith(opener):
             end = hidden.find(closer, len(opener))
