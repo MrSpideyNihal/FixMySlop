@@ -180,6 +180,34 @@ Package checks (`deps/*`) read `package.json`, `requirements*.txt`, `pyproject.t
 `Pipfile` and `environment.yml`; `go.mod`, `Cargo.toml` and Maven/Gradle aren't checked yet. Minified bundles,
 generated files, lockfiles and `node_modules`/`.venv`/`dist` are skipped.
 
+## Repo-poisoning guard
+
+Some attacks don't need you to run the app, only to build it or open it. A real example: a pull request that
+looked like a refactor added ~700 spaces after `export default config;` in `postcss.config.mjs`, followed by an
+obfuscated payload. GitHub's diff and every editor show a harmless line; `npm run dev` runs the payload.
+
+FixMySlop checks for the tricks these attacks use, in every scan:
+
+| Rule | Catches |
+|---|---|
+| `sec/hidden-code` (critical) | code pushed off-screen by a long run of spaces, tabs or Unicode spaces |
+| `sec/obfuscated-config` (critical) | build and tool configs (postcss, tailwind, next, vite, eslint, jest, `setup.py`…) with obfuscated code, `eval`, `new Function`, or an oversized file |
+| `sec/install-script` (high) | `preinstall`/`postinstall`/`prepare`/`predev`… scripts that download code or run risky inline code (`curl \| sh`, `powershell -enc`, `node -e` that spawns processes) |
+| `sec/editor-autorun` (high) | `.vscode/tasks.json` tasks that run when the folder is opened (`runOn: folderOpen`) |
+| `sec/trojan-source` (high) | bidi override and isolate characters that reorder how code displays (CVE-2021-42574) |
+
+The repository is treated as the attacker, so nothing in it can switch these off: `.fixmyslop.yml`, ignore
+comments, `fixmyslop-ignore-file`, the baseline, and the minified/vendored/generated/test/size skips all leave
+them alone. Files are only read, never executed. When one fires, `fixmyslop fix` refuses to hand the repo to a
+coding agent, the CLI prints a warning, and the website shows a red banner.
+
+Where it protects you: scan a repo **before** you install, build or open it (the website reads it without cloning
+anything), and run the GitHub Action on pull requests so a poisoned PR is flagged before it's merged. The
+pre-commit hook and the Claude Code hook catch it in your own changes.
+
+It looks for hiding tricks, not malware in general: it won't catch a malicious npm dependency (use `npm audit`,
+OSV or Socket for that), a payload written as ordinary-looking code, or compiled binaries.
+
 ## What it can't catch
 
 FixMySlop finds the *tells* that AI-written code leaves behind. It doesn't understand what your code is meant to
@@ -189,6 +217,7 @@ do, so it won't catch:
 - a test that asserts the wrong thing (it only catches tests that assert nothing)
 - a change much bigger than the task needed, or a rewrite of a helper that already existed elsewhere
 - design quality beyond the patterns above: it can tell you the page has the AI look, not that the layout is good
+- malicious dependencies, or malware written as ordinary-looking code (see [Repo-poisoning guard](#repo-poisoning-guard))
 
 A clean scan means "none of the known tells", not "this code is correct". Keep code review and tests; use
 FixMySlop so reviewers stop spending their time on the obvious stuff.
@@ -261,7 +290,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: MrSpideyNihal/FixMySlop@v0.6.8
+      - uses: MrSpideyNihal/FixMySlop@v0.7.0
         with: { fail-on: high, changed-only: true }
 ```
 
@@ -270,7 +299,7 @@ Findings show up as inline PR annotations (SARIF). Also on the [GitHub Marketpla
 ```yaml
 repos:
   - repo: https://github.com/MrSpideyNihal/FixMySlop
-    rev: v0.6.8
+    rev: v0.7.0
     hooks: [{ id: fixmyslop }]
 ```
 

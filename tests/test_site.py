@@ -62,7 +62,7 @@ def test_extract_is_confined_and_skips_the_dangerous_bits(tmp_path):
     assert not (tmp_path / "evil-link").exists()                 # no symlinks
     assert not (tmp_path.parent / "escaped.txt").exists()        # no path traversal
     assert not (tmp_path / "node_modules").exists()              # dependencies skipped
-    assert (tmp_path / "assets/video.mp4").stat().st_size == 0   # big files kept as placeholders
+    assert (tmp_path / "assets/video.mp4").stat().st_size == fms_site.MAX_FILE   # big files keep their first 2 MB
 
 
 def test_extract_refuses_decompression_bombs(tmp_path, monkeypatch):
@@ -122,3 +122,15 @@ def test_vercel_can_detect_every_function():
     api = Path(__file__).resolve().parent.parent / "site" / "api"
     for path in api.glob("*.py"):
         assert "class handler(BaseHTTPRequestHandler)" in path.read_text(encoding="utf-8"), path.name
+
+
+def test_poisoned_repo_gets_a_red_banner_and_keeps_big_configs(monkeypatch):
+    """Hidden code after padding is flagged on the web too, even when the file is over the 2 MB cap."""
+    padded = "export default config;" + " " * 700 + "global.o='demo';" + "var _$_ab=1;" * 50 + "\n"
+    big = padded + "// filler\n" * 300_000                      # ~3 MB: the payload sits in the kept 2 MB
+    files = {"package.json": '{"name": "demo"}', "postcss.config.mjs": big}
+    monkeypatch.setattr(fms_site, "download", lambda owner, repo: tarball(files))
+    fms_site._RECENT.clear()
+    status, _, body = fms_site.report_response({"repo": "acme/poisoned"})
+    page = body.decode()
+    assert status == 200 and 'class="site-danger"' in page and "sec/hidden-code" in page

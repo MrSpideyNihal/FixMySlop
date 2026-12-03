@@ -127,11 +127,10 @@ def extract(archive: bytes, dest: Path) -> str:
                                 "Run it locally instead: pipx install fixmyslop, then fixmyslop scan.")
             target = dest.joinpath(*parts)
             target.parent.mkdir(parents=True, exist_ok=True)
-            if member.size > MAX_FILE:
-                target.touch()                              # keep the path so links to it still resolve
-                continue
             source = tar.extractfile(member)
-            data = source.read() if source else b""
+            # Big files keep their first 2 MB (never emptied): padding a config past a size limit must not
+            # hide a payload from the repo-poisoning guard.
+            data = source.read(MAX_FILE) if source else b""
             written += len(data)
             if written > MAX_EXTRACTED:
                 raise _too_large()
@@ -252,7 +251,7 @@ def _bar(scan: Scan) -> str:
   <span class="site-actions">Download: {exports}
     <button class="site-link" type="button" id="badgeBtn" data-badge="{badge}">Copy badge</button>
     <a class="site-btn" href="/">Scan another repo</a></span>
-</div>
+</div>{_poison_banner(scan)}
 <script>
 document.getElementById("badgeBtn").addEventListener("click", (e) => {{
   const text = e.currentTarget.dataset.badge.replaceAll("{{host}}", location.host);
@@ -261,7 +260,28 @@ document.getElementById("badgeBtn").addEventListener("click", (e) => {{
 </script>"""
 
 
+def _poison_banner(scan: Scan) -> str:
+    """A red warning above the report when the repo-poisoning guard found something."""
+    from fixmyslop.core.report_builder import relative_path
+    try:
+        from fixmyslop.core.slop.guard import GUARD_RULES
+    except ImportError:                                    # engine older than 0.7.0: no guard yet
+        return ""
+
+    found = [i for i in scan.report.issues if i.rule_id in GUARD_RULES]
+    if not found:
+        return ""
+    files = sorted({relative_path(scan.report, i.file_path) for i in found})
+    listed = ", ".join(f"<code>{html.escape(f)}</code>" for f in files[:5]) + (" …" if len(files) > 5 else "")
+    return f"""
+<div class="site-danger" role="alert"><b>Possible malicious code.</b> Don't clone and run, install, build, test or
+  open this repo in an editor until it's reviewed. Flagged: {listed}. Details are the CRITICAL and HIGH
+  <code>sec/</code> findings below.</div>"""
+
+
 _BAR_STYLE = """<style>
+.site-danger{margin:0;padding:12px 16px;background:#b42318;color:#fff;font-size:14px;line-height:1.5}
+.site-danger code{background:rgba(255,255,255,.18);padding:1px 5px;border-radius:4px;color:#fff}
 .site-bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;
   border-bottom:1px solid var(--line);background:var(--surface);font-size:13px}
 .site-home{font-weight:650;color:var(--fg);text-decoration:none;letter-spacing:-.01em}
