@@ -3,6 +3,31 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org/); while in 0.x, minor versions may
 include breaking changes.
 
+## 0.7.0
+
+**Repo-poisoning guard.** A pull request to a public UI library hid an obfuscated payload ~700 spaces to the right
+of `export default config;` in `postcss.config.mjs`. Anyone who ran `npm run dev` executed it. FixMySlop now flags
+the tricks these attacks rely on:
+- `sec/hidden-code`: code pushed off-screen by a long run of blanks (ASCII or Unicode spaces), outside comments.
+- `sec/obfuscated-config`: build/tool configs with obfuscation, `eval`, `new Function`, very long lines or an
+  oversized file.
+- `sec/install-script`: npm lifecycle scripts that download code, or run inline code that spawns processes,
+  decodes or fetches.
+- `sec/editor-autorun`: VS Code tasks with `runOn: folderOpen`.
+- `sec/trojan-source`: bidi override and isolate characters in code (CVE-2021-42574).
+
+Any of these findings sets the score to 100 (grade F), including the website badge.
+
+These run outside the normal rule engine and treat the repo as the attacker: `.fixmyslop.yml`, ignore comments,
+`fixmyslop-ignore-file`, the baseline and the minified/vendored/generated/test/size skips can't hide them. (The
+minified-file skip alone would have hidden the real attack.) `fixmyslop fix` won't hand a flagged repo to an
+agent; the CLI, the hook and the website (red banner) warn. The website now keeps the first 2 MB of large files
+instead of emptying them.
+
+Checked against the real attack (read as text, never run: both critical rules fire) and for false alarms on
+126 real repositories (16,070 files): one finding, a `postinstall` that runs inline `node -e` to spawn a
+process. Benign there, but the same shape an attack uses, so it stays.
+
 ## 0.6.8
 
 - **"New version available" notice.** `fixmyslop scan`, `fixmyslop version` and the app (a dismissible banner)

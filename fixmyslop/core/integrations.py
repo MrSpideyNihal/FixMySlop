@@ -44,7 +44,7 @@ jobs:
 
 PRE_COMMIT_ENTRY = """\
   - repo: https://github.com/MrSpideyNihal/FixMySlop
-    rev: v0.6.8
+    rev: v0.7.0
     hooks:
       - id: fixmyslop
 """

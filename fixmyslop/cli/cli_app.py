@@ -143,6 +143,13 @@ def run_scan(paths: Optional[list[str]], *, changed: bool = False, base: Optiona
         if accepted:
             issues, baselined = apply_baseline(issues, accepted, engine.relpath, root)
 
+    # Repo-poisoning guard: runs after the baseline and ignores everything the repo controls
+    # (.fixmyslop.yml, ignore comments, minified/vendored/size skips), because the repo may be the attacker.
+    from fixmyslop.core.slop.guard import candidates, guard_scan
+    from fixmyslop.utils.git_utils import changed_files
+    partial = changed and all(changed_files(t if t.is_dir() else t.parent, base) is not None for t in targets)
+    issues = guard_scan(root, candidates(root, targets, files if partial else None)) + issues
+
     report = ReportBuilder().build(
         repo_path=str(root),
         issues=issues,
@@ -284,6 +291,7 @@ def scan(
         target = " ".join(paths) if paths else "."
         print_slop_report(report, rel, limit=limit, fixable_count=len(fixable(report.issues)),
                           agent_hint=AGENTS[agent_key].name if agent_key else "", target=target)
+        _print_poisoning_warning(report)
         _print_update_notice(pending_update(1.0) if pending_update else None)
     elif not save:
         sys.stdout.write(ReportBuilder().export(report, fmt))
@@ -341,6 +349,7 @@ def fix(
         print_error(str(e))
         raise typer.Exit(1) from None
     root = Path(report.repo_path)
+    _refuse_if_poisoned(root)
     before_score, before_count = report.slop_score, len(report.issues)
 
     def rel(path: str) -> str:
@@ -415,6 +424,7 @@ def fix(
                 raise typer.Exit(1) from None
             if code != 0:
                 print_warning(f"{name} exited with code {code}")
+            _refuse_if_poisoned(root)                     # the agent may have added something
             report, _ = do_scan()
             remaining = report.issues
             if not remaining:
@@ -497,29 +507,38 @@ def hook(
     new_strings = _edited_snippets(tool_input) or _edited_snippets(payload)
     cwd = Path(payload.get("cwd") or Path.cwd())
 
+    from fixmyslop.core.slop import guard as guard_mod
+
     messages = []
     for raw_path in dict.fromkeys(file_paths):
         path = Path(raw_path)
         if not path.is_absolute():
             path = cwd / path
-        if not path.is_file() or not is_scannable(path):
+        if not path.is_file():
             continue
+        # Hidden code, install scripts and editor autoruns are reported for the whole file, always.
+        guarded = guard_mod.guard_scan(path.parent, [path]) if guard_mod._guarded(path) else []
+        issues = []
         root = git_root(path) or path.parent
-        config = load_config(root)
-        engine = SlopEngine(root, config=config)
-        content = read_file_safe(path)
-        if content is None:
-            continue
-        issues = engine.check_file(path, content)
-        threshold = (min_severity or config.hook_min_severity or "MEDIUM")
-        issues = at_or_above(issues, threshold)
-        if new_strings and not whole_file:
-            ranges = _line_ranges(content, new_strings)
-            if ranges:
-                issues = [i for i in issues if any(a <= i.line_start <= b for a, b in ranges)]
+        if is_scannable(path):
+            config = load_config(root)
+            engine = SlopEngine(root, config=config)
+            content = read_file_safe(path)
+            if content is not None:
+                issues = engine.check_file(path, content)
+                threshold = (min_severity or config.hook_min_severity or "MEDIUM")
+                issues = at_or_above(issues, threshold)
+                if new_strings and not whole_file:
+                    ranges = _line_ranges(content, new_strings)
+                    if ranges:
+                        issues = [i for i in issues if any(a <= i.line_start <= b for a, b in ranges)]
+        issues = guarded + issues
         if not issues:
             continue
-        rel = engine.relpath(path)
+        try:
+            rel = path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            rel = path.name
         lines = [f"{rel}:"]
         for issue in sorted(issues, key=lambda i: i.line_start)[:15]:
             lines.append(f"  L{issue.line_start} [{issue.severity}] {issue.rule_id}: {issue.title} "
@@ -729,6 +748,29 @@ def version():
     from fixmyslop.utils import update_check
     typer.echo(f"{APP_NAME} v{APP_VERSION}")
     _print_update_notice(update_check.available_update())
+
+
+def _refuse_if_poisoned(root: Path) -> None:
+    """Exit before an agent (which may install or build) touches a repo with guard findings anywhere in it."""
+    from fixmyslop.core.report_builder import ReportBuilder
+    from fixmyslop.core.slop.guard import candidates, guard_scan
+    found = guard_scan(root, candidates(root, [root], None))
+    if found:
+        _print_poisoning_warning(ReportBuilder().build(str(root), found, 0, 0, 0.0, "rules"))
+        print_error("Not handing this repo to a coding agent. Review and remove the flagged code first.")
+        raise typer.Exit(1)
+
+
+def _print_poisoning_warning(report) -> bool:
+    """A red warning when the repo-poisoning guard found something. Returns True if it did."""
+    from fixmyslop.core.report_builder import relative_path
+    from fixmyslop.core.slop.guard import GUARD_RULES
+    found = [i for i in report.issues if i.rule_id in GUARD_RULES]
+    if found:
+        files = sorted({relative_path(report, i.file_path) for i in found})
+        print_error(f"Possible malicious code in {', '.join(files[:4])}{' …' if len(files) > 4 else ''}. "
+                    "Don't install, build, test or open this repo in an editor until it's reviewed.")
+    return bool(found)
 
 
 def _print_update_notice(latest: Optional[str]) -> None:

@@ -61,7 +61,8 @@ def render_html(report: ScanReport, relpath: Callable[[str], str]) -> str:
                     "lines": f"{report.lines_scanned:,}"}
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     esc = html.escape
-    meta = (f"{esc(project)} · {report.scanned_files} files · {report.lines_scanned:,} lines · "
+    meta = (f"{esc(project)} · {report.scanned_files} file{'' if report.scanned_files == 1 else 's'} · "
+            f"{report.lines_scanned:,} line{'' if report.lines_scanned == 1 else 's'} · "
             f"{report.scan_time_s:.2f}s · {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     return (_TEMPLATE
             .replace("__TITLE__", f"{APP_NAME} report")
