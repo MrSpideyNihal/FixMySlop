@@ -66,6 +66,7 @@ GUARD_EXTENSIONS = {
     ".py", ".rb", ".php", ".go", ".rs", ".java", ".kt", ".kts", ".cs", ".swift", ".scala", ".dart", ".groovy",
     ".c", ".h", ".cpp", ".hpp", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd",
 }
+_HASH_COMMENTS = {".py", ".rb", ".sh", ".bash", ".zsh", ".ps1"}
 _PRUNE = {".git", "node_modules", ".venv", "venv", "site-packages", "__pycache__", ".fixmyslop"}
 MAX_READ = 8 * 1024 * 1024
 LARGE_CONFIG = 256 * 1024
@@ -109,7 +110,9 @@ _INLINE_DANGER = re.compile(
     r"|\bfetch\s*\(|require\(\s*\\?['\"](?:node:)?(?:https?|net|dgram|tls|child_process)\\?['\"]"
     r"|\b(?:subprocess|socket|urllib|requests|os\.system|exec)\b|\\x[0-9a-f]{2}",
     re.IGNORECASE)
-_FOLDER_OPEN = re.compile(r"[\"']runOn[\"']\s*:\s*[\"']folderOpen[\"']")
+_GAP = r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n)*"
+_FOLDER_OPEN = re.compile(r"\"runOn\"" + _GAP + ":" + _GAP + r"\"folderOpen\"")
+_JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
 def candidates(root: Path, targets: Iterable[Path], only_files: Optional[list[Path]]) -> list[Path]:
@@ -151,7 +154,10 @@ def check_text(path: Path, text: str, size: Optional[int] = None) -> list[Issue]
     name = path.name.lower()
     size = len(text.encode("utf-8", errors="replace")) if size is None else size
     if name == "package.json":
-        return _install_scripts(path, text)
+        found = _install_scripts(path, text)
+        if not found and size > MAX_READ:
+            found = [_issue(INSTALL_SCRIPT, path, 1, path.name, f"{size // 1024:,} KB manifest, too large to check")]
+        return found
     if name == "tasks.json":
         return _editor_autorun(path, text)
     issues = _hidden_code(path, text) + _invisible(path, text)
@@ -173,7 +179,8 @@ def _hidden_code(path: Path, text: str) -> list[Issue]:
         for match in _HIDDEN.finditer(line):
             hidden = line[match.end():]
             leading = match.start() == 0                  # indentation, not padding after code
-            if match.end() < (160 if leading else 120) or _only_a_comment(hidden):
+            if (match.end() < (160 if leading else 120) or _only_a_comment(path, hidden)
+                    or _inside_line_comment(path, line[:match.start()])):
                 continue
             shown = line[:match.start()].rstrip()
             evidence = f"{shown[:80]}  [{match.end() - match.start()} spaces]  {hidden[:120]}"
@@ -182,10 +189,26 @@ def _hidden_code(path: Path, text: str) -> list[Issue]:
     return []
 
 
-def _only_a_comment(hidden: str) -> bool:
+def _line_markers(path: Path) -> tuple:
+    suffix = path.suffix.lower()
+    if suffix in _HASH_COMMENTS:
+        return ("#",)
+    if suffix == ".php":
+        return ("//", "#")
+    return () if suffix in (".bat", ".cmd", ".html", ".htm") else ("//",)
+
+
+def _inside_line_comment(path: Path, before: str) -> bool:
+    """The whole line is already a comment, with nothing that could close an enclosing block or string."""
+    before = before.strip()
+    return (before.startswith(_line_markers(path) or ("\0",))
+            and not any(closer in before for closer in ("*/", "`", "?>")))
+
+
+def _only_a_comment(path: Path, hidden: str) -> bool:
     """True when the hidden part is entirely a comment (an aligned trailing comment, not `/**/payload`)."""
     hidden = hidden.rstrip()
-    if hidden.startswith(("//", "#")):
+    if _line_markers(path) and hidden.startswith(_line_markers(path)):
         return True
     for opener, closer in (("/*", "*/"), ("<!--", "-->")):
         if hidden.startswith(opener):
@@ -229,8 +252,10 @@ def _dangerous_command(command: str) -> bool:
 
 def _install_scripts(path: Path, text: str) -> list[Issue]:
     try:
-        scripts = (json.loads(text) or {}).get("scripts") or {}
-    except (ValueError, AttributeError):
+        scripts = json.loads(text.lstrip(chr(0xFEFF))).get("scripts")
+    except (ValueError, AttributeError, RecursionError):
+        return []
+    if not isinstance(scripts, dict):
         return []
     issues = []
     for key in _LIFECYCLE:
@@ -243,7 +268,9 @@ def _install_scripts(path: Path, text: str) -> list[Issue]:
 
 
 def _editor_autorun(path: Path, text: str) -> list[Issue]:
-    for n, line in enumerate(text.splitlines(), 1):
-        if _FOLDER_OPEN.search(line):
-            return [_issue(EDITOR_AUTORUN, path, n, line.strip())]
-    return []
+    plain = _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    match = _FOLDER_OPEN.search(plain)
+    if not match:
+        return []
+    line = plain.count("\n", 0, match.start()) + 1
+    return [_issue(EDITOR_AUTORUN, path, line, " ".join(match.group().split()))]

@@ -196,6 +196,8 @@ FixMySlop checks for the tricks these attacks use, in every scan:
 | `sec/editor-autorun` (high) | `.vscode/tasks.json` tasks that run when the folder is opened (`runOn: folderOpen`) |
 | `sec/trojan-source` (high) | bidi override and isolate characters that reorder how code displays (CVE-2021-42574) |
 
+Any of these findings sets the slop score to 100 (grade F), badge included. The guard reads files up to 8 MB.
+
 The repository is treated as the attacker, so nothing in it can switch these off: `.fixmyslop.yml`, ignore
 comments, `fixmyslop-ignore-file`, the baseline, and the minified/vendored/generated/test/size skips all leave
 them alone. Files are only read, never executed. When one fires, `fixmyslop fix` refuses to hand the repo to a

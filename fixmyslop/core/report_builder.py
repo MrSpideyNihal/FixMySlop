@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from fixmyslop.core.issue import Issue, ScanReport
+from fixmyslop.core.slop.guard import GUARD_RULES
 from fixmyslop.core.slop.engine import slop_score, grade
 from fixmyslop.core.slop.brief import build_fix_brief, compact_findings
 from fixmyslop.core.slop.sarif import to_sarif
@@ -96,6 +97,8 @@ class ReportBuilder:
             report.slop_score = slop_score(issues, lines_scanned)
         else:
             report.slop_score = self._compute_slop_score(issues, scanned_files)
+        if any(i.rule_id in GUARD_RULES for i in issues):
+            report.slop_score = 100.0              # possible malware is never a good grade
         report.grade = grade(report.slop_score)
         logger.info(
             "Report built: %d issues, slop score %.1f",

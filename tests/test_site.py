@@ -134,3 +134,12 @@ def test_poisoned_repo_gets_a_red_banner_and_keeps_big_configs(monkeypatch):
     status, _, body = fms_site.report_response({"repo": "acme/poisoned"})
     page = body.decode()
     assert status == 200 and 'class="site-danger"' in page and "sec/hidden-code" in page
+
+
+def test_web_guard_sees_skipped_folders_and_past_two_megabytes(monkeypatch):
+    files = {".vscode/tasks.json": '{"runOn": "folderOpen"}',
+             "src/late.js": "// filler\n" * 300_000 + "x();" + " " * 700 + "y();\n"}
+    monkeypatch.setattr(fms_site, "download", lambda owner, repo: tarball(files))
+    fms_site._RECENT.clear()
+    page = fms_site.report_response({"repo": "acme/deep"})[2].decode()
+    assert "sec/editor-autorun" in page and "sec/hidden-code" in page

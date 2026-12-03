@@ -146,8 +146,9 @@ def run_scan(paths: Optional[list[str]], *, changed: bool = False, base: Optiona
     # Repo-poisoning guard: runs after the baseline and ignores everything the repo controls
     # (.fixmyslop.yml, ignore comments, minified/vendored/size skips), because the repo may be the attacker.
     from fixmyslop.core.slop.guard import candidates, guard_scan
-    guarded = guard_scan(root, candidates(root, targets, files))
-    issues = at_or_above(guarded, min_severity) + issues
+    from fixmyslop.utils.git_utils import changed_files
+    partial = changed and all(changed_files(t if t.is_dir() else t.parent, base) is not None for t in targets)
+    issues = guard_scan(root, candidates(root, targets, files if partial else None)) + issues
 
     report = ReportBuilder().build(
         repo_path=str(root),
@@ -347,10 +348,8 @@ def fix(
     except FileNotFoundError as e:
         print_error(str(e))
         raise typer.Exit(1) from None
-    if _print_poisoning_warning(report):                  # an agent might run npm install or a build
-        print_error("Not handing this repo to a coding agent. Review and remove the flagged code first.")
-        raise typer.Exit(1)
     root = Path(report.repo_path)
+    _refuse_if_poisoned(root)
     before_score, before_count = report.slop_score, len(report.issues)
 
     def rel(path: str) -> str:
@@ -425,6 +424,7 @@ def fix(
                 raise typer.Exit(1) from None
             if code != 0:
                 print_warning(f"{name} exited with code {code}")
+            _refuse_if_poisoned(root)                     # the agent may have added something
             report, _ = do_scan()
             remaining = report.issues
             if not remaining:
@@ -748,6 +748,17 @@ def version():
     from fixmyslop.utils import update_check
     typer.echo(f"{APP_NAME} v{APP_VERSION}")
     _print_update_notice(update_check.available_update())
+
+
+def _refuse_if_poisoned(root: Path) -> None:
+    """Exit before an agent (which may install or build) touches a repo with guard findings anywhere in it."""
+    from fixmyslop.core.report_builder import ReportBuilder
+    from fixmyslop.core.slop.guard import candidates, guard_scan
+    found = guard_scan(root, candidates(root, [root], None))
+    if found:
+        _print_poisoning_warning(ReportBuilder().build(str(root), found, 0, 0, 0.0, "rules"))
+        print_error("Not handing this repo to a coding agent. Review and remove the flagged code first.")
+        raise typer.Exit(1)
 
 
 def _print_poisoning_warning(report) -> bool:

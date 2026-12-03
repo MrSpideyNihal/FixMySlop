@@ -31,7 +31,7 @@ from fixmyslop import __version__ as ENGINE_VERSION  # noqa: E402
 MAX_DOWNLOAD = 60 * 1024 * 1024        # compressed tarball
 MAX_EXTRACTED = 250 * 1024 * 1024      # total bytes written
 MAX_FILES = 25_000
-MAX_FILE = 2 * 1024 * 1024             # larger files are kept as empty placeholders (links still resolve)
+MAX_FILE = 2 * 1024 * 1024             # other files keep their first 2 MB (links still resolve)
 DOWNLOAD_TIMEOUT = 25
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".next", ".nuxt", "vendor", ".venv", "venv",
              "__pycache__", "coverage", ".turbo", ".svelte-kit", ".output", ".vercel", "target"}
@@ -106,6 +106,17 @@ def _too_large() -> ScanError:
                      "Run it locally instead: pipx install fixmyslop, then fixmyslop scan in the repo.")
 
 
+def _guard_limit(parts: tuple) -> tuple[bool, int]:
+    """(does the repo-poisoning guard read this file, how many bytes of it to keep)."""
+    try:
+        from fixmyslop.core.slop.guard import MAX_READ, _PRUNE, _guarded
+    except ImportError:                                     # engines before 0.7.0
+        return False, MAX_FILE
+    if _PRUNE.intersection(parts[:-1]) or not _guarded(PurePosixPath(*parts)):
+        return False, MAX_FILE
+    return True, MAX_READ + 1                               # one extra byte shows the guard it was cut off
+
+
 def extract(archive: bytes, dest: Path) -> str:
     """Safely unpack the tarball into dest; returns the commit SHA GitHub recorded (or '')."""
     files = written = declared = 0
@@ -119,7 +130,8 @@ def extract(archive: bytes, dest: Path) -> str:
             parts = PurePosixPath(member.name).parts[1:]    # drop the "repo-<ref>/" top folder
             if not parts or any(p in ("..", "") or p.startswith("/") or ":" in p for p in parts):
                 continue
-            if any(p in SKIP_DIRS for p in parts[:-1]):
+            guarded, limit = _guard_limit(parts)
+            if any(p in SKIP_DIRS for p in parts[:-1]) and not guarded:
                 continue
             files += 1
             if files > MAX_FILES:
@@ -128,9 +140,8 @@ def extract(archive: bytes, dest: Path) -> str:
             target = dest.joinpath(*parts)
             target.parent.mkdir(parents=True, exist_ok=True)
             source = tar.extractfile(member)
-            # Big files keep their first 2 MB (never emptied): padding a config past a size limit must not
-            # hide a payload from the repo-poisoning guard.
-            data = source.read(MAX_FILE) if source else b""
+            # Never empty a big file: padding past a size limit must not hide a payload from the guard.
+            data = source.read(limit) if source else b""
             written += len(data)
             if written > MAX_EXTRACTED:
                 raise _too_large()

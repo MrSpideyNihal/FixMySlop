@@ -16,6 +16,8 @@ the tricks these attacks rely on:
 - `sec/editor-autorun`: VS Code tasks with `runOn: folderOpen`.
 - `sec/trojan-source`: bidi override and isolate characters in code (CVE-2021-42574).
 
+Any of these findings sets the score to 100 (grade F), including the website badge.
+
 These run outside the normal rule engine and treat the repo as the attacker: `.fixmyslop.yml`, ignore comments,
 `fixmyslop-ignore-file`, the baseline and the minified/vendored/generated/test/size skips can't hide them. (The
 minified-file skip alone would have hidden the real attack.) `fixmyslop fix` won't hand a flagged repo to an
